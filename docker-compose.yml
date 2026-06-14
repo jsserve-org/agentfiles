@@ -1,0 +1,55 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agentfiles}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentfiles}
+      POSTGRES_DB: ${POSTGRES_DB:-agentfiles}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agentfiles}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-agentfiles}:${POSTGRES_PASSWORD:-agentfiles}@db:5432/${POSTGRES_DB:-agentfiles}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET}
+      BETTER_AUTH_URL: ${APP_URL:-http://localhost:3000}
+      NEXT_PUBLIC_APP_URL: ${APP_URL:-http://localhost:3000}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-1073741824}
+      CRON_SECRET: ${CRON_SECRET:-}
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    volumes:
+      - uploads:/data/uploads
+
+  # Periodically purges expired files by hitting the cleanup endpoint.
+  cleanup:
+    image: alpine:3.20
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      CRON_SECRET: ${CRON_SECRET:-}
+      INTERVAL: ${CLEANUP_INTERVAL_SECONDS:-3600}
+    command: >
+      sh -c 'apk add --no-cache curl >/dev/null 2>&1;
+      while true; do
+        curl -sS -X POST "http://app:3000/api/cron/cleanup" \
+          -H "Authorization: Bearer $${CRON_SECRET}" || true;
+        sleep "$${INTERVAL}";
+      done'
+
+volumes:
+  db-data:
+  uploads:
